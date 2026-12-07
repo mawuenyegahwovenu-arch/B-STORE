@@ -3,6 +3,6 @@
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "crons": [
-    { "path": "/api/monitor", "schedule": "*/5 * * * *" }
+    { "path": "/api/monitor", "schedule": "0 0 * * *" }
   ]
 }
