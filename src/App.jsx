@@ -1,4 +1,6 @@
-import { Routes, Route } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Routes, Route, useLocation } from 'react-router-dom';
+import { supabase } from './supabaseClient';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import TickerBanner from './components/TickerBanner';
@@ -16,10 +18,37 @@ import ProductDetail from './pages/ProductDetail';
 import Wishlist from './pages/Wishlist';
 import CustomerProfile from './pages/CustomerProfile';
 import ResetPassword from './pages/ResetPassword';
-import { useLocation } from 'react-router-dom';
-import { useEffect } from 'react';
 
 function App() {
+  useEffect(() => {
+    const logError = async (message, page) => {
+      try {
+        await supabase.from('system_logs').insert({
+          level: 'error',
+          message: message,
+          page: page || window.location.pathname,
+        });
+      } catch (e) {
+        console.warn('Failed to log error to DB:', e);
+      }
+    };
+
+    const handleError = (event) => {
+      logError(
+        event.error?.message || event.message || 'Unknown error',
+        window.location.pathname
+      );
+    };
+
+    window.addEventListener('error', handleError);
+    window.addEventListener('unhandledrejection', handleError);
+
+    return () => {
+      window.removeEventListener('error', handleError);
+      window.removeEventListener('unhandledrejection', handleError);
+    };
+  }, []);
+
   const location = useLocation();
 
   useEffect(() => {
@@ -28,9 +57,7 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gray-100 flex flex-col">
-      {/* Global Announcement Notice Modal */}
       <NoticeModal />
-
       <Navbar />
       {location.pathname === '/' && <TickerBanner />}
       <div className="flex-1">

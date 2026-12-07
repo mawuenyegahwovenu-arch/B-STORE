@@ -14,6 +14,7 @@ export default function Home() {
   const [wishlistIds, setWishlistIds] = useState([]);
   const [categoryDrawerOpen, setCategoryDrawerOpen] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [sellerWhatsApp, setSellerWhatsApp] = useState({});
   const { addToCart, updateQty, cart } = useCart();
   const { user } = useAuth();
 
@@ -44,6 +45,19 @@ export default function Home() {
     });
     setProducts(sorted);
     setCategories(catRes.data || []);
+
+    // Load WhatsApp for all sellers in one query
+    const sellerIds = [...new Set(sorted.map(p => p.seller_id).filter(Boolean))];
+    if (sellerIds.length > 0) {
+      const { data: sellerData } = await supabase
+        .from('sellers')
+        .select('user_id, whatsapp, full_name')
+        .in('user_id', sellerIds);
+      const map = {};
+      (sellerData || []).forEach(s => { map[s.user_id] = s; });
+      setSellerWhatsApp(map);
+    }
+
     setLoading(false);
   }
 
@@ -80,6 +94,24 @@ export default function Home() {
     setTimeout(() => {
       setJustAdded(prev => ({ ...prev, [product.id]: false }));
     }, 700);
+  }
+
+  function openSellerChat(p) {
+    const s = sellerWhatsApp[p.seller_id];
+    if (!s?.whatsapp) {
+      alert('This seller has no WhatsApp number on file.');
+      return;
+    }
+    let wa = s.whatsapp.replace(/\D/g, '');
+    if (wa.startsWith('0')) wa = '233' + wa.slice(1);
+    if (!wa.startsWith('233')) wa = '233' + wa;
+    const msg = encodeURIComponent(
+      `Hi ${s.full_name || 'there'}! 👋\n\n` +
+      `I'm interested in *${p.name}* on B STORE.\n\n` +
+      `💰 Price: GHS ${Number(p.price).toFixed(2)}\n\n` +
+      `Can you tell me more?`
+    );
+    window.open(`https://wa.me/${wa}?text=${msg}`, '_blank');
   }
 
   function handleCategorySelect(cat) {
@@ -241,6 +273,7 @@ export default function Home() {
                 const added = justAdded[p.id];
                 const outOfStock = p.stock <= 0;
                 const inWishlist = wishlistIds.includes(p.id);
+                const hasChat = !!sellerWhatsApp[p.seller_id]?.whatsapp;
 
                 return (
                   <div key={p.id} className="bg-white rounded-xl shadow border overflow-hidden flex flex-col relative">
@@ -275,7 +308,7 @@ export default function Home() {
                         </span>
                       </div>
 
-                      <div className="mt-2">
+                      <div className="mt-2 space-y-1.5">
                         {outOfStock ? (
                           <button disabled className="w-full font-medium py-2 rounded-lg text-xs bg-gray-300 text-gray-500 cursor-not-allowed uppercase">
                             OUT OF STOCK
@@ -302,6 +335,19 @@ export default function Home() {
                               className={`text-white font-bold text-lg w-9 sm:w-10 py-1.5 transition ${qty >= p.stock ? 'opacity-40 cursor-not-allowed' : 'hover:bg-emerald-700'}`}
                             >+</button>
                           </div>
+                        )}
+
+                        {hasChat && (
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openSellerChat(p);
+                            }}
+                            className="w-full bg-emerald-500 hover:bg-emerald-600 text-white font-medium py-1.5 rounded-lg text-[10px] uppercase transition flex items-center justify-center gap-1"
+                          >
+                            💬 CHAT SELLER
+                          </button>
                         )}
                       </div>
                     </div>

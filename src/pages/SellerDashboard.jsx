@@ -3,6 +3,7 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import imageCompression from 'browser-image-compression';
+import { fetchSettings } from '../lib/settings';
 
 export default function SellerDashboard() {
   const { user, isSeller, isAdmin } = useAuth();
@@ -28,6 +29,9 @@ export default function SellerDashboard() {
   const [payoutAmount, setPayoutAmount] = useState('');
   const [viewingWalletBreakdown, setViewingWalletBreakdown] = useState(false);
 
+  // Admin's product approval switch (true = new products wait for approval)
+  const [approvalRequired, setApprovalRequired] = useState(true);
+
   const [sellerOrderSearch, setSellerOrderSearch] = useState('');
   const [sellerOrderFilter, setSellerOrderFilter] = useState('all');
   const [sellerPaymentFilter, setSellerPaymentFilter] = useState('all');
@@ -50,13 +54,14 @@ export default function SellerDashboard() {
 
   async function loadAll() {
     setLoading(true);
-    const [prodRes, catRes, itemRes, walletRes, payoutsRes, sellerRes] = await Promise.all([
+    const [prodRes, catRes, itemRes, walletRes, payoutsRes, sellerRes, settings] = await Promise.all([
       supabase.from('products').select('*').eq('seller_id', viewingSellerId).or('is_deleted.is.null,is_deleted.eq.false').order('created_at', { ascending: false }),
       supabase.from('categories').select('*').order('name'),
       supabase.from('order_items').select('*').eq('seller_id', viewingSellerId).order('created_at', { ascending: false }),
       supabase.from('wallets').select('*').eq('seller_id', viewingSellerId).maybeSingle(),
       supabase.from('payouts').select('*').eq('seller_id', viewingSellerId).order('requested_at', { ascending: false }),
       supabase.from('sellers').select('full_name, whatsapp').eq('user_id', viewingSellerId).maybeSingle(),
+      fetchSettings(),
     ]);
     setProducts(prodRes.data || []);
     setCategories(catRes.data || []);
@@ -64,6 +69,7 @@ export default function SellerDashboard() {
     setWallet(walletRes.data);
     setPayouts(payoutsRes.data || []);
     setSellerInfo(sellerRes.data);
+    setApprovalRequired(settings.product_approval_required);
     setLoading(false);
   }
 
@@ -71,56 +77,56 @@ export default function SellerDashboard() {
     setForm({ ...form, [field]: value });
   }
 
-async function handleImageUpload(e) {
-  let file = e.target.files[0];
-  if (!file) return;
+  async function handleImageUpload(e) {
+    let file = e.target.files[0];
+    if (!file) return;
 
-  const TWO_MB = 2 * 1024 * 1024;
-  const ONE_AND_HALF_MB = 1.5 * 1024 * 1024;
+    const TWO_MB = 2 * 1024 * 1024;
+    const ONE_AND_HALF_MB = 1.5 * 1024 * 1024;
 
-  // Hard limit: reject anything over 2MB
-  if (file.size > TWO_MB) {
-    alert('Image is too large (over 2MB). Please upload a smaller image, or take a screenshot of it and upload that instead.');
-    e.target.value = '';
-    return;
-  }
-
-  setUploading(true);
-
-  // Compress if larger than 1.5MB
-  if (file.size > ONE_AND_HALF_MB) {
-    try {
-      file = await imageCompression(file, {
-        maxSizeMB: 0.5,
-        maxWidthOrHeight: 1600,
-        useWebWorker: true,
-      });
-    } catch (err) {
-      console.warn('Compression failed, uploading original:', err);
-      // Fallback: upload original (still under 2MB, so it's fine)
+    // Hard limit: reject anything over 2MB
+    if (file.size > TWO_MB) {
+      alert('Image is too large (over 2MB). Please upload a smaller image, or take a screenshot of it and upload that instead.');
+      e.target.value = '';
+      return;
     }
-  }
 
-  const ext = file.name.split('.').pop() || 'jpg';
-  const filename = `${viewingSellerId}/${Date.now()}.${ext}`;
+    setUploading(true);
 
-  const { error: uploadError } = await supabase.storage
-    .from('product-images')
-    .upload(filename, file, { upsert: false });
+    // Compress if larger than 1.5MB
+    if (file.size > ONE_AND_HALF_MB) {
+      try {
+        file = await imageCompression(file, {
+          maxSizeMB: 0.5,
+          maxWidthOrHeight: 1600,
+          useWebWorker: true,
+        });
+      } catch (err) {
+        console.warn('Compression failed, uploading original:', err);
+        // Fallback: upload original (still under 2MB, so it's fine)
+      }
+    }
 
-  if (uploadError) {
-    alert('Upload failed: ' + uploadError.message);
+    const ext = file.name.split('.').pop() || 'jpg';
+    const filename = `${viewingSellerId}/${Date.now()}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('product-images')
+      .upload(filename, file, { upsert: false });
+
+    if (uploadError) {
+      alert('Upload failed: ' + uploadError.message);
+      setUploading(false);
+      return;
+    }
+
+    const { data: urlData } = supabase.storage
+      .from('product-images')
+      .getPublicUrl(filename);
+
+    update('image_url', urlData.publicUrl);
     setUploading(false);
-    return;
   }
-
-  const { data: urlData } = supabase.storage
-    .from('product-images')
-    .getPublicUrl(filename);
-
-  update('image_url', urlData.publicUrl);
-  setUploading(false);
-}
 
   async function handleAddProduct(e) {
     e.preventDefault();
@@ -134,6 +140,10 @@ async function handleImageUpload(e) {
       setMessage('Please upload an image or paste an image URL.');
       return;
     }
+
+    // Read the admin's approval switch right now (not a stale copy)
+    const settings = await fetchSettings();
+    const autoApprove = isImpersonating || !settings.product_approval_required;
 
     const { data: sellerData } = await supabase
       .from('sellers')
@@ -152,10 +162,10 @@ async function handleImageUpload(e) {
       price: parseFloat(form.price),
       stock: parseInt(form.stock),
       image_url: form.image_url,
-      approval_status: isImpersonating ? 'approved' : 'pending',
+      approval_status: autoApprove ? 'approved' : 'pending',
       is_active: true,
       is_deleted: false,
-      approved_at: isImpersonating ? new Date().toISOString() : null,
+      approved_at: autoApprove ? new Date().toISOString() : null,
     });
 
     if (error) {
@@ -163,7 +173,13 @@ async function handleImageUpload(e) {
       return;
     }
 
-    setMessage(isImpersonating ? '✅ Product added (auto-approved as admin)' : '✅ Product submitted for admin approval!');
+    setMessage(
+      isImpersonating
+        ? '✅ Product added (auto-approved as admin)'
+        : autoApprove
+          ? '✅ Product added and live!'
+          : '✅ Product submitted for admin approval!'
+    );
     setForm({ name: '', description: '', category_name: '', price: '', stock: '', image_url: '' });
     loadAll();
   }
@@ -221,7 +237,9 @@ async function handleImageUpload(e) {
     await supabase.from('order_items').update({ seller_status: newStatus }).eq('id', itemId);
 
     if (newStatus === 'delivered') {
-      const COMMISSION_RATE = 0.05;
+      // Use the rate saved on this item when it was ordered.
+      // Older items have no saved rate, so they keep the original 5%.
+      const COMMISSION_RATE = item.commission_rate != null ? Number(item.commission_rate) : 0.05;
       const gross = Number(item.subtotal);
       const commission = gross * COMMISSION_RATE;
       const net = gross - commission;
@@ -325,13 +343,18 @@ async function handleImageUpload(e) {
   const podSales = podItems.reduce((s, o) => s + Number(o.subtotal || 0), 0);
   const totalSales = paystackSales + podSales;
 
-  const paystackComm = paystackSales * 0.05;
-  const podComm = podSales * 0.05;
-  const totalComm = totalSales * 0.05;
+  // Each item keeps the commission rate it was sold with.
+  // Older items have no saved rate, so they keep the original 5%.
+  const rateOf = (o) => (o.commission_rate != null ? Number(o.commission_rate) : 0.05);
+  const commOf = (list) => list.reduce((s, o) => s + Number(o.subtotal || 0) * rateOf(o), 0);
 
-  const paystackNet = paystackSales * 0.95;
-  const podNet = podSales * 0.95;
-  const totalNet = totalSales * 0.95;
+  const paystackComm = commOf(paystackItems);
+  const podComm = commOf(podItems);
+  const totalComm = paystackComm + podComm;
+
+  const paystackNet = paystackSales - paystackComm;
+  const podNet = podSales - podComm;
+  const totalNet = totalSales - totalComm;
 
   const paidPayouts = payouts.filter(p => p.status === 'paid');
   const paidSoFar = paidPayouts.reduce((s, p) => s + Number(p.amount || 0), 0);
@@ -492,32 +515,33 @@ async function handleImageUpload(e) {
             />
           </div>
 
-{/* STAT CARDS — always visible */}
-<div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mb-4 sm:mb-6">
-  {/* Products */}
-  <div className="bg-gradient-to-br from-indigo-100 via-indigo-50 to-white p-4 rounded-xl shadow-md border border-indigo-100">
-    <p className="text-xs text-indigo-700 font-semibold uppercase tracking-wider">Products</p>
-    <p className="text-2xl font-black text-indigo-700">{products.length}</p>
-  </div>
+          {/* STAT CARDS — always visible */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mb-4 sm:mb-6">
+            {/* Products */}
+            <div className="bg-gradient-to-br from-indigo-100 via-indigo-50 to-white p-4 rounded-xl shadow-md border border-indigo-100">
+              <p className="text-xs text-indigo-700 font-semibold uppercase tracking-wider">Products</p>
+              <p className="text-2xl font-black text-indigo-700">{products.length}</p>
+            </div>
 
-  {/* Pending */}
-  <div className="bg-gradient-to-br from-amber-100 via-amber-50 to-white p-4 rounded-xl shadow-md border border-amber-100">
-    <p className="text-xs text-amber-700 font-semibold uppercase tracking-wider">Pending</p>
-    <p className="text-2xl font-black text-amber-700">{pendingCount}</p>
-  </div>
+            {/* Pending */}
+            <div className="bg-gradient-to-br from-amber-100 via-amber-50 to-white p-4 rounded-xl shadow-md border border-amber-100">
+              <p className="text-xs text-amber-700 font-semibold uppercase tracking-wider">Pending</p>
+              <p className="text-2xl font-black text-amber-700">{pendingCount}</p>
+            </div>
 
-  {/* Approved */}
-  <div className="bg-gradient-to-br from-emerald-100 via-emerald-50 to-white p-4 rounded-xl shadow-md border border-emerald-100">
-    <p className="text-xs text-emerald-700 font-semibold uppercase tracking-wider">Approved</p>
-    <p className="text-2xl font-black text-emerald-700">{approvedCount}</p>
-  </div>
+            {/* Approved */}
+            <div className="bg-gradient-to-br from-emerald-100 via-emerald-50 to-white p-4 rounded-xl shadow-md border border-emerald-100">
+              <p className="text-xs text-emerald-700 font-semibold uppercase tracking-wider">Approved</p>
+              <p className="text-2xl font-black text-emerald-700">{approvedCount}</p>
+            </div>
 
-  {/* Sales */}
-  <div className="bg-gradient-to-br from-blue-100 via-blue-50 to-white p-4 rounded-xl shadow-md border border-blue-100">
-    <p className="text-xs text-blue-700 font-semibold uppercase tracking-wider">Sales</p>
-    <p className="text-2xl font-black text-blue-700">GHS {totalRevenue.toFixed(2)}</p>
-  </div>
-</div>
+            {/* Sales */}
+            <div className="bg-gradient-to-br from-blue-100 via-blue-50 to-white p-4 rounded-xl shadow-md border border-blue-100">
+              <p className="text-xs text-blue-700 font-semibold uppercase tracking-wider">Sales</p>
+              <p className="text-2xl font-black text-blue-700">GHS {totalRevenue.toFixed(2)}</p>
+            </div>
+          </div>
+
           {/* ===== OVERVIEW ===== */}
           {tab === 'overview' && (
             <div className="space-y-4">
@@ -659,9 +683,17 @@ async function handleImageUpload(e) {
           {/* ===== ADD PRODUCT ===== */}
           {tab === 'add' && (
             <div className="bg-white rounded-xl shadow p-4 sm:p-6 max-w-2xl">
-              {isImpersonating && (
+              {isImpersonating ? (
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-4 text-xs text-blue-800 uppercase">
                   ℹ️ AS ADMIN — PRODUCTS YOU ADD ARE <strong>AUTO-APPROVED</strong>.
+                </div>
+              ) : approvalRequired ? (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4 text-xs text-amber-800 uppercase">
+                  ⏳ NEW PRODUCTS WAIT FOR ADMIN APPROVAL BEFORE APPEARING IN THE SHOP.
+                </div>
+              ) : (
+                <div className="bg-green-50 border border-green-200 rounded-lg p-3 mb-4 text-xs text-green-800 uppercase">
+                  ✅ NEW PRODUCTS GO LIVE IMMEDIATELY.
                 </div>
               )}
               <form onSubmit={handleAddProduct} className="space-y-4">
@@ -714,27 +746,27 @@ async function handleImageUpload(e) {
           {/* ===== ORDERS ===== */}
           {tab === 'orders' && (
             <div className="space-y-3">
-          <div className="flex gap-2 overflow-x-auto pb-1 -mx-3 px-3">
-  {[
-    { id: 'all', label: 'ALL', color: 'indigo' },
-    { id: 'placed', label: 'PLACED', color: 'amber' },
-    { id: 'processing', label: 'PROCESSING', color: 'blue' },
-    { id: 'delivered', label: 'DELIVERED', color: 'green' },
-  ].map(f => {
-    const count = f.id === 'all' ? orders.length : orders.filter(o => o.seller_status === f.id).length;
-    const active = sellerOrderFilter === f.id;
-    const activeColor = f.color === 'indigo' ? 'bg-indigo-600' : f.color === 'amber' ? 'bg-amber-500' : f.color === 'blue' ? 'bg-blue-500' : 'bg-green-500';
-    return (
-      <button
-        key={f.id}
-        onClick={() => setSellerOrderFilter(f.id)}
-        className={`flex-shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-bold uppercase transition ${active ? `${activeColor} text-white shadow` : 'bg-white border text-gray-700'}`}
-      >
-        {f.label} ({count})
-      </button>
-    );
-  })}
-</div>
+              <div className="flex gap-2 overflow-x-auto pb-1 -mx-3 px-3">
+                {[
+                  { id: 'all', label: 'ALL', color: 'indigo' },
+                  { id: 'placed', label: 'PLACED', color: 'amber' },
+                  { id: 'processing', label: 'PROCESSING', color: 'blue' },
+                  { id: 'delivered', label: 'DELIVERED', color: 'green' },
+                ].map(f => {
+                  const count = f.id === 'all' ? orders.length : orders.filter(o => o.seller_status === f.id).length;
+                  const active = sellerOrderFilter === f.id;
+                  const activeColor = f.color === 'indigo' ? 'bg-indigo-600' : f.color === 'amber' ? 'bg-amber-500' : f.color === 'blue' ? 'bg-blue-500' : 'bg-green-500';
+                  return (
+                    <button
+                      key={f.id}
+                      onClick={() => setSellerOrderFilter(f.id)}
+                      className={`flex-shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-bold uppercase transition ${active ? `${activeColor} text-white shadow` : 'bg-white border text-gray-700'}`}
+                    >
+                      {f.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
               <div className="flex gap-2 overflow-x-auto pb-1 -mx-3 px-3">
                 {[
                   { id: 'all', label: '💰 ALL PAYMENTS' },
@@ -749,16 +781,16 @@ async function handleImageUpload(e) {
                   );
                 })}
               </div>
-{filteredOrders.length === 0 ? (
-  <div className="bg-white rounded-xl shadow p-8 text-center">
-    <p className="text-gray-500 text-sm mb-3">
-      No {sellerOrderFilter.toUpperCase()} orders.
-    </p>
-    <button onClick={() => setSellerOrderFilter('delivered')} className="text-indigo-600 text-xs font-semibold uppercase hover:text-indigo-800">
-      Check DELIVERED →
-    </button>
-  </div>
-) : (
+              {filteredOrders.length === 0 ? (
+                <div className="bg-white rounded-xl shadow p-8 text-center">
+                  <p className="text-gray-500 text-sm mb-3">
+                    No {sellerOrderFilter.toUpperCase()} orders.
+                  </p>
+                  <button onClick={() => setSellerOrderFilter('delivered')} className="text-indigo-600 text-xs font-semibold uppercase hover:text-indigo-800">
+                    Check DELIVERED →
+                  </button>
+                </div>
+              ) : (
                 filteredOrders.map(o => (
                   <div key={o.id} className="bg-white border rounded-xl p-3 sm:p-4">
                     <div className="flex justify-between text-xs mb-2">
@@ -952,7 +984,7 @@ async function handleImageUpload(e) {
                       <tr className="text-xs text-gray-500 border-b uppercase">
                         <th className="text-left pb-2">TYPE</th>
                         <th className="text-right pb-2">SALES</th>
-                        <th className="text-right pb-2">COMM 5%</th>
+                        <th className="text-right pb-2">COMMISSION</th>
                         <th className="text-right pb-2">NET</th>
                       </tr>
                     </thead>

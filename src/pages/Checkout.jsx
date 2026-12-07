@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { fetchSettings, currentCommissionRate } from '../lib/settings';
 
 const PAYSTACK_PUBLIC_KEY = 'pk_live_af38a972a9bc58d04951d3cc2c4350e9d0906405';
 const MOMO_NUMBER = '0597699623';
@@ -123,6 +124,12 @@ export default function Checkout() {
     setLoading(true);
     setError('');
 
+    // Read the admin's commission switch at the moment the order is placed.
+    // Rate is 0 when commission is OFF. It is saved on every item so that
+    // later changes to the switch never affect this order.
+    const settings = await fetchSettings();
+    const commissionRate = currentCommissionRate(settings);
+
     let finalDeliveryPoint = '';
     if (isMultiSeller) {
       finalDeliveryPoint = 'HTU ENTRANCE — Sundays 5pm–6pm';
@@ -166,6 +173,7 @@ export default function Checkout() {
       quantity: item.qty,
       unit_price: item.price,
       subtotal: item.price * item.qty,
+      commission_rate: commissionRate,
       seller_status: 'placed',
       seller_delivery_note: finalDeliveryPoint,
       customer_id: user.id,

@@ -1,8 +1,41 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { supabase } from '../supabaseClient';
+import { supabase } from '../supabaseClient.js';
 import { useAuth } from '../context/AuthContext';
 import NotificationBell from '../components/NotificationBell';
+import { fetchSettings, DEFAULT_SETTINGS } from "../lib/settings.js";
+
+// --- TOGGLE COMPONENTS (feature switches) ---
+function ToggleSwitch({ on, onChange, disabled }) {
+  return (
+    <button
+      type="button"
+      onClick={onChange}
+      disabled={disabled}
+      className={`relative w-14 h-8 rounded-full transition flex-shrink-0 disabled:opacity-50 ${on ? 'bg-green-600' : 'bg-gray-300'}`}
+    >
+      <span className={`absolute top-1 left-1 w-6 h-6 bg-white rounded-full shadow transition-transform ${on ? 'translate-x-6' : ''}`} />
+    </button>
+  );
+}
+
+function SettingRow({ title, desc, on, onChange, disabled, children }) {
+  return (
+    <div className="bg-white rounded-xl shadow p-4 sm:p-5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="font-bold text-gray-800 uppercase text-sm">{title}</p>
+          <p className="text-xs text-gray-500 mt-1">{desc}</p>
+        </div>
+        <div className="flex flex-col items-center gap-1">
+          <ToggleSwitch on={on} onChange={onChange} disabled={disabled} />
+          <span className={`text-[10px] font-bold ${on ? 'text-green-700' : 'text-gray-500'}`}>{on ? 'ON' : 'OFF'}</span>
+        </div>
+      </div>
+      {children && <div className="mt-3 pt-3 border-t">{children}</div>}
+    </div>
+  );
+}
 
 // --- ANNOUNCEMENT FORM COMPONENT ---
 function AdminNoticeForm() {
@@ -172,6 +205,17 @@ export default function AdminDashboard() {
   const [sellerFilter, setSellerFilter] = useState('all');
   const [viewingSeller, setViewingSeller] = useState(null);
 
+  // --- SYSTEM HEALTH STATE ---
+  const [systemLogs, setSystemLogs] = useState([]);
+  const [healthChecks, setHealthChecks] = useState([]);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
+  // ===== FEATURE SWITCHES STATE =====
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [savingKey, setSavingKey] = useState('');
+  const [rateInput, setRateInput] = useState('5');
+  const [feeInput, setFeeInput] = useState('0');
+
   // ===== SETTINGS STATE =====
   const [settingsSearch, setSettingsSearch] = useState('');
   const [settingsRoleFilter, setSettingsRoleFilter] = useState('all');
@@ -204,7 +248,10 @@ export default function AdminDashboard() {
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    if (isAdmin) loadAll();
+    if (isAdmin) {
+      loadAll();
+      loadLogs();
+    }
   }, [isAdmin]);
 
   useEffect(() => {
@@ -217,6 +264,47 @@ export default function AdminDashboard() {
       setOwnPhone(userData.phone || '');
     }
   }, [userData]);
+
+  async function loadLogs() {
+    const { data, error } = await supabase
+      .from('system_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (!error) setSystemLogs(data || []);
+  }
+
+  async function runHealthCheck() {
+    setCheckingHealth(true);
+    const checks = [];
+
+    // 1. DB Read
+    try {
+      const { error } = await supabase.from('platform_settings').select('*').limit(1);
+      checks.push({ name: 'Database Read', status: error ? '❌ ' + error.message : '✅ OK', color: error ? 'text-red-600' : 'text-green-600' });
+    } catch (e) { checks.push({ name: 'Database Read', status: '❌ ' + e.message, color: 'text-red-600' }); }
+
+    // 2. DB Write
+    try {
+      const { error } = await supabase.from('platform_settings').update({ updated_at: new Date().toISOString() }).not('updated_at', 'is', null);
+      checks.push({ name: 'Database Write (Admin)', status: error ? '❌ ' + error.message : '✅ OK', color: error ? 'text-red-600' : 'text-green-600' });
+    } catch (e) { checks.push({ name: 'Database Write (Admin)', status: '❌ ' + e.message, color: 'text-red-600' }); }
+
+    // 3. Storage
+    try {
+      const { error } = await supabase.storage.from('product-images').list('', { limit: 1 });
+      checks.push({ name: 'Image Storage', status: error ? '❌ ' + error.message : '✅ OK', color: error ? 'text-red-600' : 'text-green-600' });
+    } catch (e) { checks.push({ name: 'Image Storage', status: '❌ ' + e.message, color: 'text-red-600' }); }
+
+    // 4. Auth Session
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      checks.push({ name: 'Admin Session', status: session ? '✅ Logged in' : '❌ No session', color: session ? 'text-green-600' : 'text-red-600' });
+    } catch (e) { checks.push({ name: 'Admin Session', status: '❌ ' + e.message, color: 'text-red-600' }); }
+
+    setHealthChecks(checks);
+    setCheckingHealth(false);
+  }
 
   async function loadAll() {
     setDataLoading(true);
@@ -251,6 +339,12 @@ export default function AdminDashboard() {
     setAllProducts(allProds);
     setAllUsersList(allUsersRes.data || []);
 
+    // Load feature switches (commission, approval, registration fee)
+    const s = await fetchSettings();
+    setSettings(s);
+    setRateInput(String(Number((Number(s.store_commission_rate) * 100).toFixed(2))));
+    setFeeInput(String(s.seller_registration_fee_amount));
+
     const itemsByOrder = {};
     orderItems.forEach(item => {
       if (!itemsByOrder[item.order_id]) itemsByOrder[item.order_id] = [];
@@ -278,6 +372,58 @@ export default function AdminDashboard() {
     });
 
     setDataLoading(false);
+  }  // ===== FEATURE SWITCH FUNCTIONS =====
+
+  async function updateSetting(key, value) {
+    setSavingKey(key);
+    const { error } = await supabase.from('platform_settings').upsert({
+      key,
+      value,
+      updated_by: user.id,
+      updated_at: new Date().toISOString(),
+    });
+    setSavingKey('');
+    if (error) {
+      alert('Error: ' + error.message);
+      return false;
+    }
+    setSettings(prev => ({ ...prev, [key]: value }));
+    return true;
+  }
+
+  async function toggleProductApproval() {
+    const turningOff = settings.product_approval_required;
+    const ok = await updateSetting('product_approval_required', !turningOff);
+    if (!ok) return;
+    if (
+      turningOff &&
+      pendingProducts.length > 0 &&
+      confirm(`Approval is now OFF. Also approve the ${pendingProducts.length} product(s) already waiting?`)
+    ) {
+      await supabase
+        .from('products')
+        .update({ approval_status: 'approved', approved_at: new Date().toISOString(), is_active: true })
+        .eq('approval_status', 'pending');
+      loadAll();
+    }
+  }
+
+  async function saveCommissionRate() {
+    const pct = parseFloat(rateInput);
+    if (isNaN(pct) || pct < 0 || pct > 100) {
+      alert('Enter a rate between 0 and 100.');
+      return;
+    }
+    if (await updateSetting('store_commission_rate', pct / 100)) alert('Commission rate saved.');
+  }
+
+  async function saveRegistrationFee() {
+    const amt = parseFloat(feeInput);
+    if (isNaN(amt) || amt < 0) {
+      alert('Enter a valid amount.');
+      return;
+    }
+    if (await updateSetting('seller_registration_fee_amount', amt)) alert('Fee amount saved.');
   }
 
   function updateProduct(field, value) {
@@ -922,8 +1068,11 @@ export default function AdminDashboard() {
     const podSales = podItems.reduce((s, i) => s + Number(i.subtotal || 0), 0);
     const totalSales = paystackSales + podSales;
 
-    const paystackComm = paystackSales * 0.05;
-    const podComm = podSales * 0.05;
+    const rateOf = (i) => (i.commission_rate != null ? Number(i.commission_rate) : 0.05);
+    const commOf = (items) => items.reduce((s, i) => s + Number(i.subtotal || 0) * rateOf(i), 0);
+
+    const paystackComm = commOf(paystackItems);
+    const podComm = commOf(podItems);
     const totalComm = paystackComm + podComm;
 
     const totalNet = totalSales - totalComm;
@@ -1033,6 +1182,8 @@ export default function AdminDashboard() {
     { id: 'payouts', icon: '💰', label: 'PAYOUTS', badge: pendingPayoutsCount },
     { id: 'categories', icon: '📁', label: 'CATEGORIES', badge: 0 },
     { id: 'announcements', icon: '📢', label: 'ANNOUNCEMENTS', badge: 0 },
+    { id: 'features', icon: '🎛️', label: 'FEATURE SWITCHES', badge: 0 },
+    { id: 'health', icon: '🩺', label: 'SYSTEM HEALTH', badge: 0 },
     { id: 'settings', icon: '⚙️', label: 'SETTINGS', badge: 0 },
     { id: 'exit', icon: '🚪', label: 'EXIT TO SHOP', badge: 0 },
   ];
@@ -1133,7 +1284,7 @@ export default function AdminDashboard() {
         <div className="p-3 sm:p-6">
           <h1 className="hidden md:block text-2xl font-bold text-indigo-900 mb-6 uppercase">ADMIN DASHBOARD</h1>
 
-          {tab !== 'settings' && tab !== 'announcements' && (
+          {tab !== 'settings' && tab !== 'announcements' && tab !== 'features' && tab !== 'health' && (
             <div className="mb-4">
               <input
                 type="text"
@@ -1166,7 +1317,7 @@ export default function AdminDashboard() {
                 </div>
               </div>
               <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 text-white rounded-xl p-6 shadow-lg">
-                <p className="text-sm opacity-90 uppercase">Total B STORE Commission Earned (5%)</p>
+                <p className="text-sm opacity-90 uppercase">Total B STORE Commission Earned</p>
                 <p className="text-4xl font-bold mt-2">
                   GHS {wallets.reduce((s, w) => s + Number(w.total_commission || 0), 0).toFixed(2)}
                 </p>
@@ -1175,6 +1326,118 @@ export default function AdminDashboard() {
           )}
 
           {tab === 'announcements' && <AdminNoticeForm />}
+
+          {tab === 'health' && (
+            <div className="max-w-4xl space-y-6">
+              <div className="bg-white rounded-xl shadow p-6 border-t-4 border-indigo-600">
+                <div className="flex justify-between items-center mb-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-gray-800 uppercase">🩺 Live Health Check</h2>
+                    <p className="text-sm text-gray-500">Tests the database, storage, and auth.</p>
+                  </div>
+                  <button onClick={runHealthCheck} disabled={checkingHealth} className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded-lg text-sm uppercase disabled:opacity-50">
+                    {checkingHealth ? 'Checking...' : 'RUN CHECK'}
+                  </button>
+                </div>
+                {healthChecks.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {healthChecks.map((c, i) => (
+                      <div key={i} className="flex justify-between items-center bg-gray-50 border rounded-lg p-3">
+                        <span className="font-semibold text-gray-700 text-sm">{c.name}</span>
+                        <span className={`font-bold text-sm ${c.color}`}>{c.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl shadow p-6 border-t-4 border-red-500">
+                <div className="flex justify-between items-center mb-4">
+                  <div>
+                    <h2 className="text-xl font-bold text-gray-800 uppercase">🚨 Recent Error Logs</h2>
+                    <p className="text-sm text-gray-500">Automatically captured from all pages.</p>
+                  </div>
+                  <button onClick={loadLogs} className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm font-bold uppercase">REFRESH</button>
+                </div>
+                {systemLogs.length === 0 ? (
+                  <div className="bg-green-50 text-green-700 p-4 rounded-lg text-sm text-center font-semibold">
+                    ✅ No errors logged. Your site is running smoothly.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-96 overflow-y-auto">
+                    {systemLogs.map(log => (
+                      <div key={log.id} className="bg-red-50 border-l-4 border-red-500 rounded-lg p-3">
+                        <p className="text-xs text-gray-500 font-mono">{new Date(log.created_at).toLocaleString('en-GB')} — {log.page}</p>
+                        <p className="text-sm text-red-700 font-medium mt-1">{log.message}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'features' && (
+            <div className="space-y-4 max-w-2xl">
+              <SettingRow
+                title="Seller registration fee"
+                desc="ON: new sellers must pay the fee to register. OFF: registration is free. Sellers who already paid are not affected."
+                on={settings.seller_registration_fee_enabled}
+                disabled={savingKey === 'seller_registration_fee_enabled'}
+                onChange={() => updateSetting('seller_registration_fee_enabled', !settings.seller_registration_fee_enabled)}
+              >
+                <label className="block text-xs font-bold text-gray-700 mb-1 uppercase">Fee amount (GHS)</label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={feeInput}
+                    onChange={(e) => setFeeInput(e.target.value)}
+                    className="w-32 px-3 py-2 border-2 border-indigo-200 rounded-lg text-sm"
+                  />
+                  <button
+                    onClick={saveRegistrationFee}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded-lg text-xs uppercase"
+                  >
+                    Save
+                  </button>
+                </div>
+              </SettingRow>
+
+              <SettingRow
+                title="Product approval"
+                desc="ON: new seller products wait for your approval before appearing publicly. OFF: they go live immediately."
+                on={settings.product_approval_required}
+                disabled={savingKey === 'product_approval_required'}
+                onChange={toggleProductApproval}
+              />
+
+              <SettingRow
+                title="Store commission"
+                desc="ON: the rate below is deducted from seller earnings on new orders. OFF: sellers keep 100%. Past orders keep the rate they were sold with."
+                on={settings.store_commission_enabled}
+                disabled={savingKey === 'store_commission_enabled'}
+                onChange={() => updateSetting('store_commission_enabled', !settings.store_commission_enabled)}
+              >
+                <label className="block text-xs font-bold text-gray-700 mb-1 uppercase">Commission rate (%)</label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={rateInput}
+                    onChange={(e) => setRateInput(e.target.value)}
+                    className="w-32 px-3 py-2 border-2 border-indigo-200 rounded-lg text-sm"
+                  />
+                  <button
+                    onClick={saveCommissionRate}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded-lg text-xs uppercase"
+                  >
+                    Save
+                  </button>
+                </div>
+              </SettingRow>
+            </div>
+          )}
 
           {tab === 'settings' && (
             <div className="space-y-6">
@@ -1528,7 +1791,7 @@ export default function AdminDashboard() {
                       <tr className="text-xs text-gray-500 border-b">
                         <th className="text-left pb-2">TYPE</th>
                         <th className="text-right pb-2">SALES</th>
-                        <th className="text-right pb-2">COMM 5%</th>
+                        <th className="text-right pb-2">COMMISSION</th>
                         <th className="text-right pb-2">NET</th>
                       </tr>
                     </thead>
