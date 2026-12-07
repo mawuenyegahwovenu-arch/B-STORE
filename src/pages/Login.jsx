@@ -118,7 +118,7 @@ export default function Login() {
     <div className="min-h-screen flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-6 sm:p-8">
         <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-indigo-900 uppercase">B STORE</h1>
+          <h1 className="text-2xl font-bold text-indigo-900 uppercase">B STORE B STORE — ONLINE UPDATE TEST</h1>
           <p className="text-sm text-gray-500 mt-1 uppercase">
             {mode === 'login' ? 'WELCOME BACK' : 'CREATE YOUR ACCOUNT'}
           </p>
