@@ -18,6 +18,7 @@ import ProductDetail from './pages/ProductDetail';
 import Wishlist from './pages/Wishlist';
 import CustomerProfile from './pages/CustomerProfile';
 import ResetPassword from './pages/ResetPassword';
+import Storefront from './pages/Storefront';
 
 function App() {
   useEffect(() => {
@@ -74,6 +75,7 @@ function App() {
           <Route path="/orders" element={<Orders />} />
           <Route path="/order/:id" element={<OrderDetail />} />
           <Route path="/product/:id" element={<ProductDetail />} />
+          <Route path="/store/:slug" element={<Storefront />} />
           <Route path="/wishlist" element={<Wishlist />} />
           <Route path="/reset-password" element={<ResetPassword />} />
         </Routes>

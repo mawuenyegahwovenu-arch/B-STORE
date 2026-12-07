@@ -5,6 +5,14 @@ import { useAuth } from '../context/AuthContext';
 import imageCompression from 'browser-image-compression';
 import { fetchSettings } from '../lib/settings';
 
+function makeStoreSlug(value = '') {
+  return value.toLowerCase().trim().normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
 export default function SellerDashboard() {
   const { user, isSeller, isAdmin } = useAuth();
   const { sellerId } = useParams();
@@ -23,6 +31,8 @@ export default function SellerDashboard() {
   const [wallet, setWallet] = useState(null);
   const [payouts, setPayouts] = useState([]);
   const [sellerInfo, setSellerInfo] = useState(null);
+  const [storeProfile, setStoreProfile] = useState({ store_name: '', store_slug: '', store_description: '', store_logo_url: '', store_banner_url: '' });
+  const [savingStore, setSavingStore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -60,7 +70,7 @@ export default function SellerDashboard() {
       supabase.from('order_items').select('*').eq('seller_id', viewingSellerId).order('created_at', { ascending: false }),
       supabase.from('wallets').select('*').eq('seller_id', viewingSellerId).maybeSingle(),
       supabase.from('payouts').select('*').eq('seller_id', viewingSellerId).order('requested_at', { ascending: false }),
-      supabase.from('sellers').select('full_name, whatsapp').eq('user_id', viewingSellerId).maybeSingle(),
+      supabase.from('sellers').select('*').eq('user_id', viewingSellerId).maybeSingle(),
       fetchSettings(),
     ]);
     setProducts(prodRes.data || []);
@@ -69,8 +79,65 @@ export default function SellerDashboard() {
     setWallet(walletRes.data);
     setPayouts(payoutsRes.data || []);
     setSellerInfo(sellerRes.data);
+    if (sellerRes.data) {
+      const fallbackName = sellerRes.data.store_name || sellerRes.data.full_name || 'My Store';
+      setStoreProfile({
+        store_name: sellerRes.data.store_name || fallbackName,
+        store_slug: sellerRes.data.store_slug || makeStoreSlug(fallbackName),
+        store_description: sellerRes.data.store_description || '',
+        store_logo_url: sellerRes.data.store_logo_url || '',
+        store_banner_url: sellerRes.data.store_banner_url || '',
+      });
+    }
     setApprovalRequired(settings.product_approval_required);
     setLoading(false);
+  }
+
+  async function copyStoreLink() {
+    if (!sellerInfo?.store_slug) return;
+    const link = `${window.location.origin}/store/${sellerInfo.store_slug}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setMessage('✅ Store link copied. Share it with your customers.');
+    } catch {
+      setMessage(`Copy this store link: ${link}`);
+    }
+  }
+
+  async function saveStoreProfile(e) {
+    e.preventDefault();
+    if (isImpersonating) return;
+    const storeName = storeProfile.store_name.trim();
+    const storeSlug = makeStoreSlug(storeProfile.store_slug || storeName);
+    if (!storeName) { setMessage('Please enter a store name.'); return; }
+    if (storeSlug.length < 3) { setMessage('Your store link must contain at least 3 letters or numbers.'); return; }
+
+    setSavingStore(true);
+    setMessage('');
+    const { data, error } = await supabase.rpc('update_my_storefront', {
+      p_store_name: storeName,
+      p_store_slug: storeSlug,
+      p_store_description: storeProfile.store_description.trim(),
+      p_store_logo_url: storeProfile.store_logo_url.trim() || null,
+      p_store_banner_url: storeProfile.store_banner_url.trim() || null,
+    });
+
+    if (error) {
+      setMessage(error.code === '23505' ? 'That store link is already in use. Please choose another.' : `Could not save storefront: ${error.message}`);
+    } else if (!data) {
+      setMessage('Your storefront profile could not be updated. Please check your seller account permissions.');
+    } else {
+      setSellerInfo(current => ({ ...current, ...data }));
+      setStoreProfile({
+        store_name: data.store_name || storeName,
+        store_slug: data.store_slug || storeSlug,
+        store_description: data.store_description || '',
+        store_logo_url: data.store_logo_url || '',
+        store_banner_url: data.store_banner_url || '',
+      });
+      setMessage('✅ Storefront saved successfully. Your public shop link is ready.');
+    }
+    setSavingStore(false);
   }
 
   function update(field, value) {
@@ -236,7 +303,7 @@ export default function SellerDashboard() {
     }
     await supabase.from('order_items').update({ seller_status: newStatus }).eq('id', itemId);
 
-    if (newStatus === 'delivered') {
+    if (newStatus === 'delivered' && item.seller_status !== 'delivered') {
       // Use the rate saved on this item when it was ordered.
       // Older items have no saved rate, so they keep the original 5%.
       const COMMISSION_RATE = item.commission_rate != null ? Number(item.commission_rate) : 0.05;
@@ -399,6 +466,7 @@ export default function SellerDashboard() {
 
   const sidebarMenu = [
     { id: 'overview', icon: '📊', label: 'OVERVIEW', badge: 0 },
+    { id: 'store', icon: '🏪', label: 'MY STOREFRONT', badge: 0 },
     { id: 'products', icon: '📦', label: 'PRODUCTS', badge: 0 },
     { id: 'add', icon: '➕', label: 'ADD PRODUCT', badge: 0 },
     { id: 'orders', icon: '📋', label: 'ORDERS', badge: newOrdersCount },
@@ -634,6 +702,75 @@ export default function SellerDashboard() {
                   <span className="text-2xl block mb-1">💰</span>
                   <span className="font-bold text-sm uppercase">WALLET</span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* ===== MY STOREFRONT ===== */}
+          {tab === 'store' && (
+            <div className="max-w-3xl space-y-4">
+              <div className="bg-white rounded-xl shadow p-4 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+                  <div>
+                    <h2 className="text-lg font-black text-indigo-950">🏪 YOUR PUBLIC STOREFRONT</h2>
+                    <p className="text-sm text-gray-500 mt-1">Create the shop customers can browse without signing in.</p>
+                  </div>
+                  {sellerInfo?.store_slug && sellerInfo?.status === 'approved' && (
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={copyStoreLink} className="border border-indigo-200 text-indigo-700 hover:bg-indigo-50 px-4 py-2 rounded-lg text-sm font-bold">COPY LINK</button>
+                      <Link to={`/store/${sellerInfo.store_slug}`} target="_blank" rel="noreferrer" className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-bold">VIEW MY STORE ↗</Link>
+                    </div>
+                  )}
+                </div>
+                {sellerInfo?.status !== 'approved' && (
+                  <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Your seller account must be approved before your storefront becomes publicly visible.
+                  </div>
+                )}
+                <form onSubmit={saveStoreProfile} className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">STORE NAME</label>
+                    <input required maxLength={60} value={storeProfile.store_name} onChange={e => setStoreProfile(v => ({ ...v, store_name: e.target.value, store_slug: v.store_slug ? v.store_slug : makeStoreSlug(e.target.value) }))} placeholder="e.g. Mawuenyegah Gadgets" className="w-full rounded-lg border px-3 py-2.5 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">YOUR UNIQUE STORE LINK</label>
+                    <div className="flex items-center rounded-lg border overflow-hidden">
+                      <span className="bg-gray-50 px-3 py-2.5 text-xs text-gray-500 border-r whitespace-nowrap">/store/</span>
+                      <input required minLength={3} maxLength={48} value={storeProfile.store_slug} onChange={e => setStoreProfile(v => ({ ...v, store_slug: makeStoreSlug(e.target.value) }))} placeholder="your-shop-name" className="min-w-0 flex-1 px-3 py-2.5 text-sm outline-none" />
+                    </div>
+                    <p className="text-xs text-gray-500 mt-1 break-all">{window.location.origin}/store/{makeStoreSlug(storeProfile.store_slug || storeProfile.store_name) || 'your-shop-name'}</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">STORE DESCRIPTION</label>
+                    <textarea rows={4} maxLength={500} value={storeProfile.store_description} onChange={e => setStoreProfile(v => ({ ...v, store_description: e.target.value }))} placeholder="Tell customers what your shop sells..." className="w-full rounded-lg border px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-500" />
+                    <p className="text-right text-xs text-gray-400">{storeProfile.store_description.length}/500</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">STORE LOGO IMAGE URL (OPTIONAL)</label>
+                    <input type="url" value={storeProfile.store_logo_url} onChange={e => setStoreProfile(v => ({ ...v, store_logo_url: e.target.value }))} placeholder="https://..." className="w-full rounded-lg border px-3 py-2.5 text-sm outline-none" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">BANNER IMAGE URL (OPTIONAL)</label>
+                    <input type="url" value={storeProfile.store_banner_url} onChange={e => setStoreProfile(v => ({ ...v, store_banner_url: e.target.value }))} placeholder="https://..." className="w-full rounded-lg border px-3 py-2.5 text-sm outline-none" />
+                  </div>
+                  {(storeProfile.store_logo_url || storeProfile.store_banner_url) && (
+                    <div className="flex items-center gap-3 rounded-lg bg-gray-50 border p-3">
+                      {storeProfile.store_logo_url && <img src={storeProfile.store_logo_url} alt="Store logo preview" className="h-16 w-16 rounded-lg object-cover border bg-white" onError={e => { e.currentTarget.style.display = 'none'; }} />}
+                      {storeProfile.store_banner_url && <img src={storeProfile.store_banner_url} alt="Store banner preview" className="h-16 flex-1 min-w-0 rounded-lg object-cover border" onError={e => { e.currentTarget.style.display = 'none'; }} />}
+                    </div>
+                  )}
+                  {message && <p className={`rounded-lg px-3 py-2 text-sm ${message.startsWith('✅') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{message}</p>}
+                  <button type="submit" disabled={savingStore || isImpersonating} className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-3 rounded-lg font-bold text-sm">{savingStore ? 'SAVING...' : 'SAVE STOREFRONT'}</button>
+                </form>
+              </div>
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm text-indigo-900">
+                <p className="font-bold mb-1">How your storefront works</p>
+                <ul className="list-disc pl-5 space-y-1 text-indigo-800">
+                  <li>Customers can open and share your shop link without creating an account.</li>
+                  <li>Only approved, active products appear in your public shop.</li>
+                  <li>Customers can open product details and use the normal B STORE checkout.</li>
+                  <li>If your seller account is suspended, your public storefront is hidden.</li>
+                </ul>
               </div>
             </div>
           )}
